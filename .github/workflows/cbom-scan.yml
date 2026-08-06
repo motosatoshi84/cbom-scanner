@@ -31,10 +31,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      # This pipeline's images (cdxgen alone is ~4.6GB, plus SonarQube,
+      # Postgres, Maven, sonar-scanner-cli, CBOMkit) add up to more than
+      # the ~14GB free on a standard GitHub-hosted runner after OS
+      # overhead. Removing preinstalled toolchains we don't use (.NET,
+      # Android SDK, GHC, CodeQL) typically recovers 20-30GB.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL "$AGENT_TOOLSDIRECTORY"
+          docker image prune -af
+          df -h /
+
       - name: Build scanner images
         run: |
           docker build -t cbom-scanner:local .
           docker compose build sonarqube
+          docker builder prune -af
+          df -h /
 
       - name: Run full CBOM pipeline
         run: ./run-pipeline.sh test-fixtures cbom-output
