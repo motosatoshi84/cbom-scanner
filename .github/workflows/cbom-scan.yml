@@ -1,6 +1,11 @@
-# CI wiring for the full 4-tool pipeline (cdxgen + cbomkit-theia +
-# SonarQube/sonar-cryptography + CBOMkit). Assumes this cbom-scanner/
-# directory is vendored into the root of the repo being scanned.
+# Self-test CI for this repo: builds the pipeline and runs it against
+# test-fixtures/ (the small example project) so every push proves the tool
+# still builds and runs. This is also the template clients copy when
+# vendoring cbom-scanner into their own app repo - if you're doing that,
+# add back a `working-directory: cbom-scanner` on every step below (once
+# it's nested inside your repo instead of being the repo root), and point
+# run-pipeline.sh's first argument at your actual application source
+# instead of test-fixtures.
 #
 # This spins up SonarQube + CBOMkit fresh on every run (ephemeral mode) and
 # tears them down at the end — self-contained, no external infra required,
@@ -24,30 +29,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Build scanner images
-        working-directory: cbom-scanner
         run: |
           docker build -t cbom-scanner:local .
           docker compose build sonarqube
 
       - name: Run full CBOM pipeline
-        working-directory: cbom-scanner
-        run: |
-          # Point this at the actual application source you want scanned,
-          # not necessarily the whole checkout (which also contains the
-          # cbom-scanner/ tooling itself).
-          ./run-pipeline.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/cbom-output"
+        run: ./run-pipeline.sh test-fixtures cbom-output
 
       - name: Upload merged CBOM
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: merged-cbom
           path: cbom-output/merged-cbom.json
 
       - name: Tear down services
         if: always()
-        working-directory: cbom-scanner
         run: docker compose down -v
