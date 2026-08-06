@@ -48,6 +48,18 @@ echo "==> [4/6] Running sonar-scanner (sonar-cryptography)"
 SONAR_WORK_DIR="$SCAN_TMP_DIR/src"
 mkdir -p "$SONAR_WORK_DIR"
 cp -a "$SCAN_DIR/." "$SONAR_WORK_DIR/"
+# sonar-scanner-cli runs as a non-root UID (1000) inside its container.
+# On native Linux Docker (e.g. GitHub Actions runners) the copied files
+# keep whatever restrictive permissions the checkout had, which usually
+# doesn't include write access for UID 1000 - it writes cbom.json here,
+# so without this the plugin silently fails to write its output (logs
+# "Could not write CBOM file" immediately followed by a misleading
+# "successfully generated" line). macOS/Colima's more permissive
+# filesystem sharing masks this locally, which is why it wasn't caught
+# until running on an actual Linux CI runner. This is a throwaway
+# scratch copy, not the original source, so opening permissions wide is
+# safe.
+chmod -R a+rwX "$SONAR_WORK_DIR"
 
 # SonarQube's Java analyzer needs compiled classes (unlike the Python/JS/Go
 # analyzers, which work on raw source) - without sonar.java.binaries it
