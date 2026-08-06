@@ -1,0 +1,14 @@
+# Generated scan output
+output/
+output-*/
+.scan-tmp/
+
+# Local secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store

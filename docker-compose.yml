@@ -1,0 +1,141 @@
+# Self-contained stack for the SonarQube + sonar-cryptography scan source
+# and the CBOMkit post-merge viewer. Spun up fresh per CI run (see
+# run-pipeline.sh) and torn down after - see README.md for the tradeoffs
+# of this model vs. pointing at a persistent shared instance.
+#
+# All credentials/resource limits below have defaults so this runs with
+# zero setup, but are overridable via a .env file (copy .env.example to
+# .env and edit) for anyone who wants non-default values or persists the
+# volumes across runs.
+services:
+  sonarqube-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${SONARQUBE_DB_USER:-sonar}
+      POSTGRES_PASSWORD: ${SONARQUBE_DB_PASSWORD:-sonar}
+      POSTGRES_DB: sonar
+    volumes:
+      - sonarqube_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SONARQUBE_DB_USER:-sonar}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  sonarqube:
+    build:
+      context: ./sonarqube
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonarqube-db:5432/sonar
+      SONAR_JDBC_USERNAME: ${SONARQUBE_DB_USER:-sonar}
+      SONAR_JDBC_PASSWORD: ${SONARQUBE_DB_PASSWORD:-sonar}
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+      # Defaults sized for a typical CI runner (~7GB+ RAM). Lower these
+      # (e.g. 512m/128m/512m) on constrained dev machines.
+      SONAR_WEB_JAVAOPTS: "-Xmx${SONARQUBE_WEB_HEAP:-1024m} -Xms256m"
+      SONAR_CE_JAVAOPTS: "-Xmx${SONARQUBE_CE_HEAP:-1024m} -Xms256m"
+      SONAR_SEARCH_JAVAOPTS: "-Xmx${SONARQUBE_SEARCH_HEAP:-1024m} -Xms${SONARQUBE_SEARCH_HEAP:-1024m}"
+    ports:
+      - "9000:9000"
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_extensions:/opt/sonarqube/extensions
+      - sonarqube_logs:/opt/sonarqube/logs
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/api/system/status | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+
+  cbomkit-db:
+    image: postgres:16-alpine
+    user: postgres
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${CBOMKIT_DB_USER:-cbomkit}
+      POSTGRES_PASSWORD: ${CBOMKIT_DB_PASSWORD:-cbomkit}
+    volumes:
+      - cbomkit_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CBOMKIT_DB_USER:-cbomkit} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # NOTE: OPAComplianceService (the code path that actually calls this
+  # service) does not exist in any published cbomkit image as of 2.2.0 -
+  # verified by inspecting cbomkit-2.2.0.jar directly, it has zero
+  # OPA-related classes even though they're present on the main branch on
+  # GitHub. The policy at opa/policies/quantum_safe.rego is written and
+  # tested working (see: curl -X POST http://localhost:8181/v1/data/policies/quantum_safe
+  # with a CBOM wrapped as {"input": ...}), but CBOMkit's compliance-check
+  # UI will keep using its built-in BasicQuantumSafeComplianceService
+  # fallback - which has its own unrelated bug, a NullPointerException on
+  # any component whose cryptoProperties don't fit its assumptions - until
+  # a future cbomkit release actually ships the OPA integration. This
+  # service and the env vars below are inert until that happens.
+  opa:
+    image: openpolicyagent/opa@sha256:c3e940a236811f34a9bdf1b98e1a441db7f1ef81151a0bb4a9706467a11c8cd9 # 1.15.1
+    command:
+      - "run"
+      - "--addr=0.0.0.0:8181"
+      - "--server"
+      - "/policies"
+    ports:
+      - "8181:8181"
+    volumes:
+      - "./opa:/policies"
+    profiles:
+      - ext-compliance
+
+  cbomkit-backend:
+    image: ghcr.io/cbomkit/cbomkit@sha256:9552298f5e33aedec8d793c87a40acebb8953710d597ee8386b65b5ee30f973b # 2.2.0
+    depends_on:
+      cbomkit-db:
+        condition: service_healthy
+    environment:
+      CBOMKIT_DB_TYPE: postgresql
+      CBOMKIT_DB_JDBC_URL: jdbc:postgresql://cbomkit-db:5432/postgres
+      CBOMKIT_DB_USERNAME: ${CBOMKIT_DB_USER:-cbomkit}
+      CBOMKIT_DB_PASSWORD: ${CBOMKIT_DB_PASSWORD:-cbomkit}
+      CBOMKIT_PORT: 8081
+      CBOMKIT_FRONTEND_URL_CORS: "http://localhost:8001"
+      # Currently has no effect - see note on the opa service above.
+      CBOMKIT_OPA_API_BASE: "http://opa:8181"
+      CBOMKIT_EXT_POLICIES_OPA_API_BASE: "http://opa:8181"
+      JAVA_OPTS: "-Xmx${CBOMKIT_HEAP:-1536m} -Xms512m"
+    ports:
+      - "8081:8081"
+    volumes:
+      - cbomkit_home:/home/user/.cbomkit
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/api"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  cbomkit-frontend:
+    image: ghcr.io/cbomkit/cbomkit-frontend@sha256:8b54148d037c55117591150a35396608a9e2784d9f4ce711e2b4a47f8f2e49fb # 2.2.0
+    environment:
+      VUE_APP_HTTP_API_BASE: "http://localhost:8081"
+      VUE_APP_WS_API_BASE: "ws://localhost:8081"
+      VUE_APP_TITLE: "CBOMkit"
+      VUE_APP_VIEWER_ONLY: "false"
+    ports:
+      - "8001:8000"
+    depends_on:
+      cbomkit-backend:
+        condition: service_healthy
+
+volumes:
+  sonarqube_db:
+  sonarqube_data:
+  sonarqube_extensions:
+  sonarqube_logs:
+  cbomkit_db:
+  cbomkit_home:

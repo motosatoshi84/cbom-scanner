@@ -1,0 +1,53 @@
+# CI wiring for the full 4-tool pipeline (cdxgen + cbomkit-theia +
+# SonarQube/sonar-cryptography + CBOMkit). Assumes this cbom-scanner/
+# directory is vendored into the root of the repo being scanned.
+#
+# This spins up SonarQube + CBOMkit fresh on every run (ephemeral mode) and
+# tears them down at the end — self-contained, no external infra required,
+# but slower per-run and CBOMkit's history resets every run since its
+# database doesn't survive between jobs. For a real client rollout, point
+# SONAR_HOST_URL/SONAR_TOKEN/CBOMKIT_URL (see run-pipeline.sh) at a
+# persistent, shared instance instead and drop the "Start/stop services"
+# steps below.
+#
+# The same steps translate directly to GitLab CI/Jenkins/CircleCI: swap the
+# step syntax, keep the docker/docker compose commands as-is.
+name: CBOM Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cbom-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build scanner images
+        working-directory: cbom-scanner
+        run: |
+          docker build -t cbom-scanner:local .
+          docker compose build sonarqube
+
+      - name: Run full CBOM pipeline
+        working-directory: cbom-scanner
+        run: |
+          # Point this at the actual application source you want scanned,
+          # not necessarily the whole checkout (which also contains the
+          # cbom-scanner/ tooling itself).
+          ./run-pipeline.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/cbom-output"
+
+      - name: Upload merged CBOM
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merged-cbom
+          path: cbom-output/merged-cbom.json
+
+      - name: Tear down services
+        if: always()
+        working-directory: cbom-scanner
+        run: docker compose down -v

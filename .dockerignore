@@ -1,0 +1,7 @@
+.git
+.github
+output/
+output-*/
+.scan-tmp/
+.env
+*.log
